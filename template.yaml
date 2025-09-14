@@ -1,0 +1,66 @@
+
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  SAM template for the QA-UA Telegram Bot
+
+Globals:
+  Function:
+    Timeout: 10
+    MemorySize: 128
+    Runtime: python3.9
+    Environment:
+      Variables:
+        TOKEN: YOUR_TELEGRAM_BOT_TOKEN # WARNING: Replace with Parameter Store or Secrets Manager
+        CHAT_ID: YOUR_TELEGRAM_CHAT_ID # WARNING: Replace with Parameter Store or Secrets Manager
+        DYNAMODB_TABLE_NAME: !Ref MembersDynamoDBTable
+
+Resources:
+  # --- Lambda Functions ---
+  TelegramWebhookFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ./
+      Handler: bot.lambda_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MembersDynamoDBTable
+      Events:
+        TelegramWebhookApi:
+          Type: Api
+          Properties:
+            Path: /webhook
+            Method: post
+
+  TelegramNotificationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ./
+      Handler: notifications.notification_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MembersDynamoDBTable
+      Events:
+        NotificationSchedule:
+          Type: Schedule
+          Properties:
+            Schedule: 'cron(0 12 * * ? *)' # Run every day at 12:00 UTC
+            Name: DailyMemberNotification
+            Description: 'Triggers a daily check for new members who need to be notified or kicked.'
+            Enabled: True
+
+  # --- DynamoDB Table ---
+  MembersDynamoDBTable:
+    Type: AWS::Serverless::SimpleTable
+    Properties:
+      PrimaryKey:
+        Name: user_id
+        Type: Number
+      ProvisionedThroughput:
+        ReadCapacityUnits: 1
+        WriteCapacityUnits: 1
+
+Outputs:
+  ApiUrl:
+    Description: "API Gateway endpoint URL for Telegram Webhook"
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/webhook"
