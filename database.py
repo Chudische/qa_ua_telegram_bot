@@ -5,7 +5,15 @@ from boto3.dynamodb.conditions import Key
 from datetime import datetime, timedelta
 
 DYNAMODB_TABLE_NAME = os.getenv("DYNAMODB_TABLE_NAME", "qaua-telebot-members")
-dynamodb = boto3.resource("dynamodb")
+
+if os.getenv("AWS_SAM_LOCAL"):
+    # For local testing with SAM, connect to the DynamoDB container by its name
+    dynamodb = boto3.resource("dynamodb", endpoint_url="http://dynamodb-local:8000")
+else:
+    # In the cloud, boto3 will automatically find the correct endpoint
+    dynamodb = boto3.resource("dynamodb")
+
+print(f"--- In Lambda, trying to use table name: {DYNAMODB_TABLE_NAME} ---")
 table = dynamodb.Table(DYNAMODB_TABLE_NAME)
 
 

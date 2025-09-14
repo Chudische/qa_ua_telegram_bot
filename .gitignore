@@ -1,4 +1,4 @@
 .env
-members
 .idea/
 *.html
+.aws-sam

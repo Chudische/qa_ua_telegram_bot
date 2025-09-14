@@ -8,12 +8,13 @@ Globals:
   Function:
     Timeout: 10
     MemorySize: 128
-    Runtime: python3.9
+    Runtime: python3.10
     Environment:
       Variables:
-        TOKEN: YOUR_TELEGRAM_BOT_TOKEN # WARNING: Replace with Parameter Store or Secrets Manager
-        CHAT_ID: YOUR_TELEGRAM_CHAT_ID # WARNING: Replace with Parameter Store or Secrets Manager
-        DYNAMODB_TABLE_NAME: !Ref MembersDynamoDBTable
+        TOKEN: '{{resolve:ssm:/qaua-telebot/token}}' # WARNING: Replace with Parameter Store or Secrets Manager
+        CHAT_ID: '{{resolve:ssm:/qaua-telebot/chat_id}}' # WARNING: Replace with Parameter Store or Secrets Manager
+        DYNAMODB_TABLE_NAME: qaua-telebot-members
+
 
 Resources:
   # --- Lambda Functions ---
@@ -53,6 +54,7 @@ Resources:
   MembersDynamoDBTable:
     Type: AWS::Serverless::SimpleTable
     Properties:
+      TableName: qaua-telebot-members
       PrimaryKey:
         Name: user_id
         Type: Number

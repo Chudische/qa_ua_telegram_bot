@@ -1,0 +1,10 @@
+{
+"update_id": 123456789,
+"chat_member": {
+"chat": { "id": "<CHAT_ID>", "type": "supergroup" },
+"from": { "id": 111, "is_bot": false, "first_name": "New", "last_name": "User" },
+"date": 1678886400,
+"old_chat_member": { "status": "left", "user": { "id": 987, "is_bot": false, "first_name": "Test" } },
+"new_chat_member": { "status": "member", "user": { "id": 987, "is_bot": false, "first_name": "New User", "username": "newbie" } }
+ }
+}

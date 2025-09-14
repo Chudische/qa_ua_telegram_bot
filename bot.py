@@ -1,10 +1,8 @@
 import os
-import pickle
-from datetime import datetime, time
-from dotenv import load_dotenv
 import logging
-from typing import Optional, Tuple
-
+import asyncio
+import json
+from datetime import datetime
 
 from telegram import Chat, ChatMember, ChatMemberUpdated, Update
 from telegram.constants import ParseMode
@@ -17,90 +15,39 @@ from telegram.ext import (
     filters,
 )
 
+import database
 
-# Load environment variables from dotenv file
-dotenv_path = os.path.join(os.path.dirname(__file__), '.env')
-if os.path.exists(dotenv_path):
-    load_dotenv(dotenv_path)
+# --- Environment Variables ---
+TOKEN = os.getenv("TOKEN")
+CHAT_ID = int(os.getenv("CHAT_ID"))
 
-TOKEN: str = os.getenv("TOKEN")
-CHAT_ID: int = int(os.getenv("CHAT_ID"))
-DB_FILE = "./members"
-
-with open("welcome.html", "r") as file:
-    WELCOME_MESSAGE = file.read()
-
-
-with open("notification.html", "r") as file:
-    NOTIFICATION_MESSAGE = file.read()
-
-
-class Member(object):
-    def __init__(self, name, username):
-        self.name = name
-        self.username = username
-        self.join_date = datetime.now()
-        self.notified = False
-
-    def __str__(self):
-        return f"{self.name} з ніком {self.username} приєднався/лася {self.join_date.date()} "
-
-
-if not os.path.exists(DB_FILE):
-    new_members: dict = {}
-    kick_list: dict = {}
-else:
-    with open(DB_FILE, "rb") as db_file:
-        db = pickle.load(db_file)
-        new_members = db["new_members"]
-        kick_list = db["kick_list"]
-
-
-def save_db():
-    with open(DB_FILE, "wb") as db_file:
-        combine = dict(new_members=new_members, kick_list=kick_list)
-        pickle.dump(combine, db_file)
-
-
-# Enable logging
+# --- Logging ---
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
 )
-
-# set higher logging level for httpx to avoid all GET and POST requests being logged
 logging.getLogger("httpx").setLevel(logging.WARNING)
-
 logger = logging.getLogger(__name__)
 
+# --- Message Templates ---
+WELCOME_MESSAGE = """
+️Привіт {} ! Напиши кілька слів про себе.
 
-async def notify_members(context: ContextTypes.DEFAULT_TYPE) -> None:
-    logger.info("Start notifying members")
-    users = ""
-    for member in list(new_members.keys()):
-        delta = datetime.now() - new_members[member].join_date
-        if delta.days >= 2 and not new_members[member].notified:
-            users += f'<a href="tg://user?id={new_members[member].id}">{new_members[member].name}</a>, '
-            new_members[member].notified = True
-        elif delta.days >= 3 and new_members[member].notified:
-            kick_list[member] = new_members.pop(member)
-    save_db()
-    if not users:
-        return
-    await context.bot.send_message(chat_id=CHAT_ID, text=NOTIFICATION_MESSAGE.format(users), parse_mode=ParseMode.HTML)
+Прошу ознайомитися із правилами спільноти:
 
+<a href="https://telegra.ph/Code-of-Conduct-06-20">UA</a> | <a href="https://telegra.ph/QA-Code-of-Conduct-07-24">RU</a>
 
-async def send_test_notification(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Sends test notification which should be sent daily"""
-    await context.bot.send_message(chat_id=update.message.chat_id, text="Надсилаю тестове нагадування")
+❗️Звертаю увагу на п.1 правил:
 
-    context.job_queue.run_once(notify_members, 2)
+Як доєдналися, розкажіть трохи про себе і чому ви в цьому чаті. Якщо протягом трьох днів від дня доєднання до чату ви нічого про себе на напишете, ви будете видалені із чату. Дякуємо за розуміння!
 
+👇👇👇
+Якщо бажаєш отримувати розсилки та запрошення на онлайн-зустрічі, заповни, будь-ласка, <a href="https://forms.gle/VjSdLhHYqECCELFb8">анкету</a>.
+"""
 
-def extract_status_change(chat_member_update: ChatMemberUpdated) -> Optional[Tuple[bool, bool]]:
-    """Takes a ChatMemberUpdated instance and extracts whether the 'old_chat_member' was a member
-    of the chat and whether the 'new_chat_member' is a member of the chat. Returns None, if
-    the status didn't change.
-    """
+# --- Handler Functions ---
+
+def extract_status_change(chat_member_update: ChatMemberUpdated):
+    """Extracts member status change from a ChatMemberUpdated object."""
     status_change = chat_member_update.difference().get("status")
     old_is_member, new_is_member = chat_member_update.difference().get("is_member", (None, None))
 
@@ -108,164 +55,121 @@ def extract_status_change(chat_member_update: ChatMemberUpdated) -> Optional[Tup
         return None
 
     old_status, new_status = status_change
-    was_member = old_status in [
-        ChatMember.MEMBER,
-        ChatMember.OWNER,
-        ChatMember.ADMINISTRATOR,
-    ] or (old_status == ChatMember.RESTRICTED and old_is_member is True)
-    is_member = new_status in [
-        ChatMember.MEMBER,
-        ChatMember.OWNER,
-        ChatMember.ADMINISTRATOR,
-    ] or (new_status == ChatMember.RESTRICTED and new_is_member is True)
+    was_member = old_status in [ChatMember.MEMBER, ChatMember.OWNER, ChatMember.ADMINISTRATOR] or (old_status == ChatMember.RESTRICTED and old_is_member is True)
+    is_member = new_status in [ChatMember.MEMBER, ChatMember.OWNER, ChatMember.ADMINISTRATOR] or (new_status == ChatMember.RESTRICTED and new_is_member is True)
 
     return was_member, is_member
 
-
-async def show_kick_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Show members that don't want to follow the rules"""
-    result = ""
-    for member in kick_list:
-        result += f"{kick_list[member]}"
-    if not kick_list:
-        result = "Список штрафників наразі пустий..."
-    await update.effective_message.reply_text(result, parse_mode=ParseMode.HTML)
-
-
-async def show_new_members_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Show new members"""
-    result = ""
-    for member in new_members:
-        result += f"{new_members[member]}\n"
-    if not new_members:
-        result = "Я не маю інформації про нових членів групи"
-    await update.effective_message.reply_text(result, parse_mode=ParseMode.HTML)
-
-
-async def clean_new_members_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Remove all from new members list"""
-    new_members.clear()
-    save_db()
-    await update.effective_message.reply_text("Список нових членів группи очищено", parse_mode=ParseMode.HTML)
-
-
-async def clean_kick_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Remove all from new members list"""
-    kick_list.clear()
-    save_db()
-    await update.effective_message.reply_text("Список штрафників очищено", parse_mode=ParseMode.HTML)
-
-
-async def greet_chat_members(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Greets new users in chats and announces when someone leaves"""
+async def greet_chat_members(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Greets new users and adds them to the database."""
     result = extract_status_change(update.chat_member)
-
     if result is None:
         return
 
     was_member, is_member = result
-    new_chat_member = update.chat_member.new_chat_member.user
+    new_member = update.chat_member.new_chat_member.user
 
     if not was_member and is_member:
-        new_members[new_chat_member.id] = Member(name=new_chat_member.full_name, username=new_chat_member.username)
-        logger.info("%s added to group", update.effective_user.username)
-        save_db()
+        logger.info(f"{new_member.full_name} ({new_member.id}) joined the chat.")
+        database.add_new_member(new_member.id, new_member.full_name, new_member.username)
         await update.effective_chat.send_message(
-            WELCOME_MESSAGE.format(new_chat_member.mention_html()),
+            WELCOME_MESSAGE.format(new_member.mention_html()),
             parse_mode=ParseMode.HTML,
         )
 
-
-async def start_private_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Greets the user and records that they started a chat with the bot if it's a private chat.
-    Since no `my_chat_member` update is issued when a user starts a private chat with the bot
-    for the first time, we have to track it explicitly here.
-    """
-    user_name = update.effective_user.full_name
-    chat = update.effective_chat
-    if chat.type != Chat.PRIVATE or chat.id in context.bot_data.get("user_ids", set()):
-        return
-
-    logger.info("%s started a private chat with the bot", user_name)
-    context.bot_data.setdefault("user_ids", set()).add(chat.id)
-
-    await update.effective_message.reply_text(
-        f"Вітаю {user_name}! В данний час у мене не дуже багато функцій... Але якщо ти знаєш команди, я залюбки їх виконаю!"
-    )
-
-
-async def check_new_member_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Pop new member from kick list after first message"""
+async def check_new_member_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Checks if a message is from a new member and updates their status."""
     user_id = update.effective_user.id
-    chat = update.effective_chat.id
-    if chat == CHAT_ID and user_id in new_members:
-        new_members.pop(user_id)
-    elif chat == CHAT_ID and user_id in kick_list:
-        kick_list.pop(user_id)
-    else:
-        print(f"{chat} != {CHAT_ID} and {user_id} not in {new_members.keys()}")
+    if update.effective_chat.id != CHAT_ID:
         return
-    save_db()
+
+    member = database.get_member(user_id)
+    if member and member.get("status") in ["NEW", "NOTIFIED", "KICK_LIST"]:
+        logger.info(f"New member {user_id} sent their first message. Updating status to ACTIVE.")
+        database.update_member_status(user_id, "ACTIVE")
+
+async def show_kick_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Shows the list of members marked for kicking."""
+    members = database.get_members_by_status("KICK_LIST")
+    if not members:
+        await update.effective_message.reply_text("Список штрафників наразі пустий...")
+        return
+
+    result = "<b>Список штрафників:</b>\n"
+    for member in members:
+        join_date = datetime.fromtimestamp(member['join_timestamp']).strftime('%Y-%m-%d')
+        result += f"- {member['full_name']} (приєднався/лася {join_date})\n"
+    await update.effective_message.reply_text(result, parse_mode=ParseMode.HTML)
+
+async def show_new_members_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Shows members who haven't introduced themselves yet."""
+    new_members = database.get_members_by_status("NEW")
+    notified_members = database.get_members_by_status("NOTIFIED")
+    all_new = new_members + notified_members
+
+    if not all_new:
+        await update.effective_message.reply_text("Я не маю інформації про нових членів групи.")
+        return
+
+    result = "<b>Нові члени групи, які ще не написали:</b>\n"
+    for member in all_new:
+        join_date = datetime.fromtimestamp(member['join_timestamp']).strftime('%Y-%m-%d')
+        status = "(отримав нагадування)" if member['status'] == 'NOTIFIED' else ''
+        result += f"- {member['full_name']} (приєднався/лася {join_date}) {status}\n"
+    await update.effective_message.reply_text(result, parse_mode=ParseMode.HTML)
+
+async def clean_new_members_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Removes all members with NEW or NOTIFIED status."""
+    deleted_new = database.clear_members_by_status("NEW")
+    deleted_notified = database.clear_members_by_status("NOTIFIED")
+    total = deleted_new + deleted_notified
+    await update.effective_message.reply_text(f"Список нових членів очищено. Видалено {total} записів.")
+
+async def clean_kick_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Removes all members with KICK_LIST status."""
+    total = database.clear_members_by_status("KICK_LIST")
+    await update.effective_message.reply_text(f"Список штрафників очищено. Видалено {total} записів.")
 
 
-async def start_tracking_members(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    job = context.chat_data.get("polling_job")
-    if job:
-        await update.message.reply_text("Я вже слідкую за новими членами групи...")
-    else:
-        noon = time(hour=12, minute=00, second=00)
-        job = context.job_queue.run_daily(notify_members, time=noon)
-        context.chat_data["polling_job"] = job
-        await update.message.reply_text("Добре! Починаю слідкувати за новими членами группи.")
+# --- AWS Lambda Handler ---
+
+# Initialize the bot application outside the handler for performance.
+# This is a "cold start" optimization.
+application = Application.builder().token(TOKEN).build()
+
+# Add handlers to the application instance. This is done only once.
+application.add_handler(ChatMemberHandler(greet_chat_members, ChatMemberHandler.CHAT_MEMBER))
+application.add_handler(CommandHandler("show_kick_list", show_kick_list))
+application.add_handler(CommandHandler("show_new_members", show_new_members_list))
+application.add_handler(CommandHandler("clean_new_members_list", clean_new_members_list))
+application.add_handler(CommandHandler("clean_kick_list", clean_kick_list))
+application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, check_new_member_message))
 
 
-async def stop_tracking_members(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    job = context.chat_data.get("polling_job")
-    if job:
-        job.schedule_removal()
-        del context.chat_data["polling_job"]
-        await update.message.reply_text("Добре! Більше не слідкую за новими членами групи.")
-    else:
-        await update.message.reply_text("Я ще не отримував команди слідкувати... ")
+async def process_update(update_json: dict, app: Application):
+    """
+    Initializes the application, processes a single update, and shuts down the application.
+    This is the core logic for each serverless invocation.
+    """
+    await app.initialize()
+    update = Update.de_json(update_json, app.bot)
+    await app.process_update(update)
+    await app.shutdown()
 
 
-def main() -> None:
-    """Start the bot."""
-    # Create the Application and pass it your bot's token.
-    application = Application.builder().token(TOKEN).build()
+def lambda_handler(event, context):
+    """AWS Lambda handler for processing Telegram updates via Webhook."""
+    try:
+        logger.info("Received event:")
+        logger.info(event)
 
-    # Show members from kick list or new members
-    application.add_handler(CommandHandler("show_kick_list", show_kick_list))
-    application.add_handler(CommandHandler("show_new_members", show_new_members_list))
+        update_json = json.loads(event["body"])
+        
+        # Pass the global application object to the async function
+        asyncio.run(process_update(update_json, application))
 
-    # Clean kick list or new members list
-    application.add_handler(CommandHandler("clean_new_members_list", clean_new_members_list))
-    application.add_handler(CommandHandler("clean_kick_list", clean_kick_list))
-
-    # Start/Stop tracking of new members
-    application.add_handler(CommandHandler("start_tracking", start_tracking_members))
-    application.add_handler(CommandHandler("stop_tracking", stop_tracking_members))
-
-    # Notify members
-    application.add_handler(CommandHandler("send_test_notification", send_test_notification))
-
-    # Handle members joining/leaving chats.
-    application.add_handler(ChatMemberHandler(greet_chat_members, ChatMemberHandler.CHAT_MEMBER))
-
-    # on non command i.e message - check if message came from new member on Telegram
-    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, check_new_member_message))
-
-    # Interpret any other command or text message as a start of a private chat.
-    # This will record the user as being in a private chat with bot.
-    # application.add_handler(MessageHandler(filters.ALL, start_private_chat))
-
-    # Run the bot until the user presses Ctrl-C
-    # We pass 'allowed_updates' handle *all* updates including `chat_member` updates
-    # To reset this, simply pass `allowed_updates=[]`
-    application.run_polling(allowed_updates=Update.ALL_TYPES)
-
-
-if __name__ == "__main__":
-    main()
-
-
+        return {"statusCode": 200, "body": "OK"}
+    except Exception as e:
+        logger.error("Error processing update:")
+        logger.error(e)
+        return {"statusCode": 500, "body": "Error"}
